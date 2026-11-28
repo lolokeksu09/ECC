@@ -1,7 +1,7 @@
 name: Ventry Gateway MCP
 on:
   pull_request:
-    branches: [main]
+    branches: [main, feat/ventry-engineering-mcp-gateway]
     paths:
       - '.github/workflows/ventry-gateway.yml'
       - 'integrations/ventry/**'
