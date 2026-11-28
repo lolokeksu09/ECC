@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { request as rawRequest } from 'node:http';
 import test from 'node:test';
 import { createOperatorPanel } from './operator-panel.mjs';
 import { collectOperatorStatus } from './operator-status.mjs';
@@ -19,7 +20,18 @@ async function fixture(t, fetchImpl) {
   await once(panel,'listening');
   t.after(()=>new Promise(resolve=>{panel.close(resolve);panel.closeAllConnections()}));
   const address='http://127.0.0.1:'+panel.address().port;
-  return {count:()=>count,request:(path,headers={},method='GET')=>fetch(address+path,{method,headers,redirect:'manual'})};
+  return {
+    count:()=>count,
+    request:(path,headers={},method='GET')=>fetch(address+path,{method,headers,redirect:'manual'}),
+    rawStatus:(path,headers)=>new Promise((resolve,reject)=>{
+      const req=rawRequest(address+path,{method:'GET',headers},res=>{
+        res.resume();
+        res.on('end',()=>resolve(res.statusCode));
+      });
+      req.on('error',reject);
+      req.end();
+    }),
+  };
 }
 
 test('loopback panel denies untrusted requests before contacting gateway',async t=>{
@@ -28,7 +40,7 @@ test('loopback panel denies untrusted requests before contacting gateway',async 
   assert.equal((await f.request('/status',{Authorization:'Basic d3Jvbmc='})).status,401);
   assert.equal((await f.request('/status',{Authorization:basic,Origin:'https://example.invalid'})).status,403);
   assert.equal((await f.request('/status',{Authorization:basic,'Sec-Fetch-Site':'cross-site'})).status,403);
-  assert.equal((await f.request('/status',{Authorization:basic,Host:'evil.example.invalid'})).status,403);
+  assert.equal(await f.rawStatus('/status',{Authorization:basic,Host:'evil.example.invalid'}),403);
   assert.equal((await f.request('/status?resource=https://evil.example.invalid',{Authorization:basic})).status,404);
   assert.equal((await f.request('/status',{Authorization:basic},'POST')).status,405);
   assert.equal(f.count(),0);
