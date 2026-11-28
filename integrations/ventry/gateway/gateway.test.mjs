@@ -178,7 +178,7 @@ test('OAuth isolation, both MCP eras and real ECC memory round trip', async t =>
   let tokenRequests = 0;
   let relayCalls = 0;
   const relay = createSitesRelay(async (url, init) => {
-    assert.equal(init.redirect, 'error');
+    assert.equal(init.redirect, 'manual');
     if (url.href === siteSettings.VENTRY_SITE_TOKEN_ENDPOINT) {
       tokenRequests++;
       assert.equal(init.headers.Authorization, 'Basic ' + btoa('synthetic-relay:synthetic-client-secret'));
@@ -216,8 +216,19 @@ test('OAuth isolation, both MCP eras and real ECC memory round trip', async t =>
   assert.deepEqual((await siteClient.listTools()).tools.map(tool => tool.name).sort(), expected);
   const readViaSitesRelay = await siteClient.callTool({ name: 'ecc_memory_search', arguments: { query: 'iris' } });
   assert.match(JSON.stringify(readViaSitesRelay), /Gateway fixture/);
+  const roundTripBody = 'A synthetic project note written through the Sites relay.';
+  const savedViaSitesRelay = await siteClient.callTool({
+    name: 'ecc_memory_save',
+    arguments: { scope: 'project', title: 'Sites write fixture', body: roundTripBody },
+  });
+  assert.notEqual(savedViaSitesRelay.isError, true);
+  const id = JSON.parse(savedViaSitesRelay.content[0].text).memory.id;
+  const recovered = await siteClient.callTool({
+    name: 'ecc_memory_read', arguments: { id, scope: 'project' },
+  });
+  assert.equal(JSON.parse(recovered.content[0].text).memory.body, roundTripBody);
   assert.equal(tokenRequests, 1);
-  assert.equal(relayCalls, 3);
+  assert.equal(relayCalls, 5);
 });
 
 test('backend configuration requires distinct credentials and loopback destinations', () => {
@@ -227,4 +238,41 @@ test('backend configuration requires distinct credentials and loopback destinati
     ...valid, VENTRY_MAESTRO_URL: 'http://127.0.0.1:18083/mcp', VENTRY_MAESTRO_TOKEN: backendToken,
   }), /distinct/);
   assert.throws(() => loadBackends({ ...valid, VENTRY_SENTRY_TOKEN: backendToken }), /fixed organization and project/);
+});
+
+test('operator can narrow the admitted tools without expanding the built-in list', () => {
+  const valid = { VENTRY_ECC_URL: 'http://127.0.0.1:18084/mcp', VENTRY_ECC_TOKEN: backendToken };
+  const restricted = loadBackends({ ...valid, VENTRY_ECC_TOOLS: 'memory_doctor,memory_read' });
+  assert.deepEqual([...restricted.get('ecc').tools], ['memory_doctor', 'memory_read']);
+  for (const value of ['', 'memory_doctor,memory_doctor', 'memory_doctor,arbitrary_shell']) {
+    assert.throws(() => loadBackends({ ...valid, VENTRY_ECC_TOOLS: value }), /VENTRY_ECC_TOOLS/);
+  }
+  assert.throws(() => loadBackends({ ...valid, VENTRY_MAESTRO_TOOLS: 'inspect_test_screen' }), /VENTRY_MAESTRO_TOOLS/);
+});
+
+test('Sites relay denies HTTP redirects before a signed request can reach a second host', async () => {
+  const env = {
+    VENTRY_SITE_OWNER_EMAIL: 'owner@example.invalid',
+    VENTRY_SITE_GATEWAY_URL: resource,
+    VENTRY_SITE_TOKEN_ENDPOINT: issuer + '/token',
+    VENTRY_SITE_CLIENT_ID: 'relay',
+    VENTRY_SITE_CLIENT_SECRET: 'synthetic-client-secret',
+  };
+  const requests = [];
+  const relay = createSitesRelay(async (url, options) => {
+    assert.equal(options.redirect, 'manual');
+    requests.push(url.href);
+    if (url.href === env.VENTRY_SITE_TOKEN_ENDPOINT)
+      return Response.json({access_token: 'token.payload.signature', token_type: 'Bearer', expires_in: 60});
+    return new Response(null, {status: 302, headers: {location: 'https://redirect.example.invalid/mcp'}});
+  });
+  const response = await relay.fetch(new Request('https://site.example.invalid/mcp', {
+    method: 'POST',
+    headers: {'content-type': 'application/json', 'oai-authenticated-user-email': env.VENTRY_SITE_OWNER_EMAIL,
+      'oai-authenticated-user-id': 'owner'},
+    body: JSON.stringify({jsonrpc:'2.0', id:1, method:'tools/list'}),
+  }), env);
+  assert.equal(response.status, 502);
+  assert.deepEqual(requests, [env.VENTRY_SITE_TOKEN_ENDPOINT, resource]);
+  assert.equal(response.headers.has('location'), false);
 });

@@ -35,7 +35,11 @@ export function loadBackends(env) {
     const prefix = 'VENTRY_' + id.toUpperCase();
     const token = env[prefix + '_TOKEN'];
     const address = id === 'sentry' ? sentryAddress(env, token) : env[prefix + '_URL'];
-    if (!token && !address) continue;
+    const toolSetting = env[prefix + '_TOOLS'];
+    if (!token && !address) {
+      if (toolSetting !== undefined) throw new Error(prefix + '_TOOLS requires a configured backend');
+      continue;
+    }
     if (!token || !address || !/^[A-Za-z0-9._~+/-]{32,256}={0,2}$/.test(token)) {
       throw new Error(prefix + ' requires a valid URL and dedicated token');
     }
@@ -50,7 +54,12 @@ export function loadBackends(env) {
     tokens.add(token);
     urls.add(url.href);
     const scheme = id === 'sentry' ? 'Sentry-Bearer' : 'Bearer';
-    backends.set(id, createBackend(id, url, scheme + ' ' + token, tools));
+    const selectedTools = toolSetting === undefined ? tools : toolSetting.split(',').map(name => name.trim());
+    if (new Set(selectedTools).size !== selectedTools.length ||
+        selectedTools.some(name => !tools.includes(name))) {
+      throw new Error(prefix + '_TOOLS must be a comma-separated subset of distinct built-in tool names');
+    }
+    backends.set(id, createBackend(id, url, scheme + ' ' + token, selectedTools));
   }
   if (!backends.size) throw new Error('Configure at least one backend');
   return backends;

@@ -9,7 +9,7 @@ function httpsEndpoint(value) {
   return url;
 }
 
-export function createSitesRelay(fetchUpstream = fetch) {
+export function createSitesRelay(fetchUpstream = (url, options) => globalThis.fetch(url, options)) {
   const credentials = new WeakMap();
 
   async function getAccess(env, resource) {
@@ -24,7 +24,7 @@ export function createSitesRelay(fetchUpstream = fetch) {
       const auth = btoa(encodeURIComponent(clientId) + ':' + encodeURIComponent(secret));
       const response = await fetchUpstream(endpoint, {
         method: 'POST', body: fields, headers: { Authorization: 'Basic ' + auth },
-        redirect: 'error', signal: AbortSignal.timeout(8_000),
+        redirect: 'manual', signal: AbortSignal.timeout(8_000),
       });
       if (!response.ok) {
         await response.body?.cancel();
@@ -86,9 +86,14 @@ export function createSitesRelay(fetchUpstream = fetch) {
         }
       }
       const response = await fetchUpstream(resource, {
-        method: 'POST', headers, body: bytes.subarray(0, length), redirect: 'error',
+        method: 'POST', headers, body: bytes.subarray(0, length), redirect: 'manual',
         signal: AbortSignal.any([request.signal, AbortSignal.timeout(140_000)]),
       });
+      // Worker fetch supports manual redirects. Never replay a bearer token at another URL.
+      if (response.status >= 300 && response.status < 400) {
+        await response.body?.cancel();
+        return error(502, 'Gateway redirect denied');
+      }
       if (response.status === 401) credentials.delete(env);
       return new Response(response.body, {
         status: response.status,
