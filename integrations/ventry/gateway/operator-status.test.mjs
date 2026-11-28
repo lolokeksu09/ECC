@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import test from 'node:test';
 import { generateKeyPair, SignJWT } from 'jose';
 import { createGateway, loadAuthorization } from './server.mjs';
+import { collectOperatorStatus, fetchOperatorStatus, statusEndpoint } from './operator-status.mjs';
 
 const resource = 'https://engineering.example.invalid/mcp';
 const issuer = 'https://id.example.invalid';
@@ -94,4 +95,38 @@ test('operator status is owner-bound, separately scoped, read-only and sanitized
   ]);
   assert.doesNotMatch(JSON.stringify(body), /PRIVATE_|memory_doctor|not_allowed|synthetic-owner/);
   assert.deepEqual(f.counts(), { discovery: 1, calls: 0 });
+});
+
+test('catalog deadline and unique allowlisted counts', async () => {
+  const rows = new Map([
+    ['ecc', { tools: new Set(['doctor']) }],
+    ['repomix', { tools: new Set(['pack']) }],
+  ]);
+  const value = await collectOperatorStatus(rows, id => id === 'ecc' ?
+    Promise.resolve([{ name: 'doctor' }, { name: 'doctor' }, { name: 'other' }]) :
+    new Promise(resolve => setTimeout(() => resolve([]), 100)), 10);
+  assert.deepEqual(value.engines.slice(0, 2), [
+    { id: 'ecc', state: 'available', expected: 1, discovered: 1 },
+    { id: 'repomix', state: 'unavailable', expected: 1, discovered: null },
+  ]);
+});
+
+test('operator client restricts endpoint and strips unexpected response fields', async () => {
+  for (const invalid of ['http://example.invalid/mcp','https://user@example.invalid/mcp',
+    'https://example.invalid/mcp?token=bad','https://example.invalid/other']) {
+    assert.throws(() => statusEndpoint(invalid));
+  }
+  const value = await collectOperatorStatus(new Map(), () => { throw Error('unexpected'); });
+  const result = await fetchOperatorStatus({ resource, token: 'header.payload.signature',
+    fetchImpl: async (url, init) => {
+      assert.equal(url.href, 'https://engineering.example.invalid/operator/status');
+      assert.equal(init.redirect, 'error');
+      assert.equal(init.headers.Authorization, 'Bearer header.payload.signature');
+      return Response.json({ ...value, private: 'PRIVATE_FIXTURE', engines: value.engines.map(row => ({...row, extra:'PRIVATE_FIXTURE'})) });
+    } });
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE_FIXTURE/);
+  await assert.rejects(fetchOperatorStatus({ resource, token: 'header.payload.signature',
+    fetchImpl: async () => Response.json({ ...value, engines: [] }) }), /Invalid status response/);
+  await assert.rejects(fetchOperatorStatus({ resource, token: 'header.payload.signature',
+    fetchImpl: async () => new Response('private response body', { status: 403 }) }), /request rejected/);
 });

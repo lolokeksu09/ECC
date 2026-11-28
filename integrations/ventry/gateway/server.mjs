@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { Server, createMcpHandler, ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import { loadBackends } from './backends.mjs';
+import { collectOperatorStatus, operatorPath, operatorScope } from './operator-status.mjs';
 
 const scope = 'ventry:tools';
 const maxBody = 64 * 1024;
@@ -35,7 +36,7 @@ export function loadAuthorization(env) {
   return { resource, issuer: env.VENTRY_OAUTH_ISSUER, jwks, owner, algorithms };
 }
 
-export function createGateway({ authorization, backends, bindPort, keySource }) {
+export function createGateway({ authorization, backends, bindPort, keySource, operatorEnabled = false }) {
   const { resource, issuer, jwks, owner, algorithms } = authorization;
   const resourceMetadata = new URL(metadataPath, resource);
   const acceptedHosts = new Set([resource.host, '127.0.0.1:' + bindPort]);
@@ -125,7 +126,9 @@ export function createGateway({ authorization, backends, bindPort, keySource }) 
     if (req.method === 'GET' && req.url === metadataPath) {
       return reply(200, { resource: resource.href, authorization_servers: [issuer], scopes_supported: [scope] });
     }
-    if (req.url !== '/mcp') return reply(404, { error: 'Not found' });
+    const isOperator = operatorEnabled === true && req.url === operatorPath;
+    if (req.url !== '/mcp' && !isOperator) return reply(404, { error: 'Not found' });
+    if (isOperator && req.headers.origin !== undefined) return reply(403, { error: 'Request origin rejected' });
     if (active >= 16) {
       res.setHeader('Retry-After', '15');
       return reply(429, { error: 'Server busy' });
@@ -134,7 +137,9 @@ export function createGateway({ authorization, backends, bindPort, keySource }) 
     const abort = new AbortController();
     res.once('close', () => abort.abort());
     try {
-      const challenge = 'Bearer resource_metadata="' + resourceMetadata.href + '", scope="' + scope + '"';
+      const requiredScope = isOperator ? operatorScope : scope;
+      const challenge = isOperator ? 'Bearer scope="' + operatorScope + '"' :
+        'Bearer resource_metadata="' + resourceMetadata.href + '", scope="' + scope + '"';
       const match = /^Bearer ([A-Za-z0-9_.-]+)$/i.exec(req.headers.authorization ?? '');
       let claims;
       if (match) {
@@ -151,7 +156,7 @@ export function createGateway({ authorization, backends, bindPort, keySource }) 
         res.setHeader('WWW-Authenticate', challenge + (match ? ', error="invalid_token"' : ''));
         return reply(401, { error: 'Authentication required' });
       }
-      if (typeof claims.scope !== 'string' || !claims.scope.split(' ').includes(scope)) {
+      if (typeof claims.scope !== 'string' || !claims.scope.split(' ').includes(requiredScope)) {
         res.setHeader('WWW-Authenticate', challenge + ', error="insufficient_scope"');
         return reply(403, { error: 'Permission denied' });
       }
@@ -162,6 +167,13 @@ export function createGateway({ authorization, backends, bindPort, keySource }) 
       if (++requestCount > 180) {
         res.setHeader('Retry-After', '15');
         return reply(429, { error: 'Rate limit exceeded' });
+      }
+      if (isOperator) {
+        if (req.method !== 'GET') {
+          res.setHeader('Allow', 'GET');
+          return reply(405, { error: 'GET required' });
+        }
+        return reply(200, await collectOperatorStatus(backends, discover));
       }
       if (req.method !== 'POST') {
         res.setHeader('Allow', 'POST');
@@ -210,7 +222,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const bindPort = Number(process.env.VENTRY_MCP_PORT ?? 18080);
   if (!Number.isInteger(bindPort) || bindPort < 1 || bindPort > 65535) throw new Error('Invalid gateway port');
   const backends = loadBackends(process.env);
-  const server = createGateway({ authorization: loadAuthorization(process.env), backends, bindPort });
+  const server = createGateway({ authorization: loadAuthorization(process.env), backends, bindPort,
+    operatorEnabled: process.env.VENTRY_OPERATOR_ENABLED === '1' });
   server.maxConnections = 48;
   server.listen(bindPort, '127.0.0.1');
   for (const signal of ['SIGTERM', 'SIGINT']) {
