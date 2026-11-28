@@ -16,4 +16,4 @@ The native tools are memory_save, memory_search, memory_read, and memory_doctor.
 - Native Claude tool hooks and session compaction cannot be intercepted in ordinary ChatGPT. Enforce applicable repository checks through required CI/branch protection and explicit tool calls; no claim of native hook parity.
 - AgentShield must run on an isolated, approved checkout in CI, not a user-supplied arbitrary command endpoint. This patch does not install or invoke it.
 - The public gateway, OAuth, ChatGPT Sites connectivity and a real remote acceptance test remain separate gates.
-- Sentry Toolkit already provides an official HTTP/OAuth transport at https://mcp.sentry.dev/mcp; use a narrowly scoped authorized Sentry connection if supported. Do not fork its authentication logic or store Sentry credentials in this service.
+- Sentry Toolkit already provides an official HTTP/OAuth transport at <https://mcp.sentry.dev/mcp>; use a narrowly scoped authorized Sentry connection if supported. Do not fork its authentication logic or store Sentry credentials in this service.
