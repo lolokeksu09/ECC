@@ -12,6 +12,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { generateKeyPair, SignJWT } from 'jose';
 import { createGateway, loadAuthorization } from './server.mjs';
 import { loadBackends } from './backends.mjs';
+import { createSitesRelay } from './sites-relay.mjs';
 
 const resource = 'https://engineering.example.invalid/mcp';
 const issuer = 'https://id.example.invalid';
@@ -166,6 +167,57 @@ test('OAuth isolation, both MCP eras and real ECC memory round trip', async t =>
   const search = () => modern.callTool({ name: 'ecc_memory_search', arguments: { query: 'iris' } });
   assert.equal((await search()).isError, true, 'a lost session fails the current call');
   assert.match(JSON.stringify(await search()), /Gateway fixture/, 'the next call connects to the restarted backend');
+
+  const siteSettings = {
+    VENTRY_SITE_OWNER_EMAIL: 'owner@example.invalid',
+    VENTRY_SITE_TOKEN_ENDPOINT: issuer + '/token',
+    VENTRY_SITE_CLIENT_ID: 'synthetic-relay',
+    VENTRY_SITE_CLIENT_SECRET: 'synthetic-client-secret',
+    VENTRY_SITE_GATEWAY_URL: resource,
+  };
+  let tokenRequests = 0;
+  let relayCalls = 0;
+  const relay = createSitesRelay(async (url, init) => {
+    assert.equal(init.redirect, 'error');
+    if (url.href === siteSettings.VENTRY_SITE_TOKEN_ENDPOINT) {
+      tokenRequests++;
+      assert.equal(init.headers.Authorization, 'Basic ' + btoa('synthetic-relay:synthetic-client-secret'));
+      assert.equal(init.body.get('resource'), resource);
+      assert.equal(init.body.get('grant_type'), 'client_credentials');
+      assert.equal(init.body.get('scope'), 'ventry:tools');
+      return Response.json({ access_token: token, token_type: 'Bearer', expires_in: 300 });
+    }
+    relayCalls++;
+    assert.equal(url.href, resource);
+    assert.equal(init.headers.get('authorization'), 'Bearer ' + token);
+    assert.equal(init.headers.has('oai-authenticated-user-email'), false);
+    assert.equal(init.headers.has('oai-authenticated-user-id'), false);
+    return fetch(address + '/mcp', init);
+  });
+  const deniedSite = await relay.fetch(new Request('https://site.example.invalid/mcp', {
+    method: 'POST', headers: { 'oai-authenticated-user-email': 'other@example.invalid', 'oai-authenticated-user-id': 'other' },
+  }), siteSettings);
+  assert.equal(deniedSite.status, 403);
+  assert.equal(tokenRequests, 0);
+  assert.equal(relayCalls, 0);
+
+  const siteClient = new Client({ name: 'sites-fixture', version: '1' }, { versionNegotiation: { mode: 'auto' } });
+  t.after(() => siteClient.close());
+  await siteClient.connect(new StreamableHTTPClientTransport(new URL('https://site.example.invalid/mcp'), {
+    fetch: (input, init) => {
+      const headers = new Headers(init?.headers);
+      headers.set('oai-authenticated-user-email', 'owner@example.invalid');
+      headers.set('oai-authenticated-user-id', 'synthetic-site-owner');
+      headers.set('authorization', 'Bearer ignored-caller-authorization');
+      return relay.fetch(new Request(input, { ...init, headers }), siteSettings);
+    },
+  }));
+  assert.equal(siteClient.getProtocolEra(), 'modern');
+  assert.deepEqual((await siteClient.listTools()).tools.map(tool => tool.name).sort(), expected);
+  const readViaSitesRelay = await siteClient.callTool({ name: 'ecc_memory_search', arguments: { query: 'iris' } });
+  assert.match(JSON.stringify(readViaSitesRelay), /Gateway fixture/);
+  assert.equal(tokenRequests, 1);
+  assert.equal(relayCalls, 3);
 });
 
 test('backend configuration requires distinct credentials and loopback destinations', () => {

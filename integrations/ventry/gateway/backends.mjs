@@ -8,7 +8,7 @@ const definitions = {
   maestro: ['list_test_flows', 'inspect_test_screen', 'capture_test_screen', 'run_test_flow'],
   sentry: ['get_sentry_mcp_info', 'get_issue_details', 'get_issue_activity', 'get_issue_breadcrumbs',
     'search_issues', 'search_issue_events', 'get_event_stacktrace', 'find_related_issues',
-    'find_projects', 'find_releases', 'get_release_details', 'search_errors', 'search_events', 'search_logs',
+    'find_releases', 'get_release_details', 'search_errors', 'search_events', 'search_logs',
     'search_traces', 'get_trace_details', 'get_span_details', 'search_attributes', 'search_metrics',
     'search_docs', 'get_doc'],
 };
