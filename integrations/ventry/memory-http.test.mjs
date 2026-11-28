@@ -39,7 +39,7 @@ test('real ECC memory service through private HTTP transport', async () => {
   try {
     let ready = false;
     for (let i = 0; i < 50; i++) {
-      try { ready = (await fetch(base + '/healthz', { headers, signal: AbortSignal.timeout(1000) })).ok; } catch {}
+      try { ready = (await fetch(base + '/healthz', { headers, signal: AbortSignal.timeout(1000) })).ok; } catch { ready = false; }
       if (ready || child.exitCode !== null) break;
       await delay(100);
     }
