@@ -9,7 +9,8 @@
   "scripts": {
     "start": "node server.mjs",
     "test": "node --test",
-    "operator:status": "node operator-cli.mjs"
+    "operator:status": "node operator-cli.mjs",
+    "operator:panel": "node operator-panel.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/client": "2.4.0",
