@@ -10,7 +10,8 @@
     "start": "node server.mjs",
     "test": "node --test",
     "operator:status": "node operator-cli.mjs",
-    "operator:panel": "node operator-panel.mjs"
+    "operator:panel": "node operator-panel.mjs",
+    "operator:accept": "node operator-acceptance.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/client": "2.4.0",
