@@ -1,0 +1,52 @@
+name: Ventry Security
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  config-protection:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22.x'
+      - run: node --test integrations/ventry/config-gate.test.mjs
+      - name: Check existing lint and formatter configuration
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: node integrations/ventry/config-gate.mjs "$BASE_SHA" "$HEAD_SHA"
+  agentshield:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Original AgentShield 1.6.0 (initial findings inventory)
+        id: scan
+        uses: affaan-m/agentshield@b0891303bdcd6037376a94263d45cfd2ff3dfb98
+        with:
+          path: .
+          min-severity: high
+          fail-on-findings: 'false'
+          supply-chain: 'true'
+          supply-chain-online: 'false'
+          format: markdown
+      - name: Require scanner output
+        env:
+          FINDINGS: ${{ steps.scan.outputs.total-findings }}
+          SCORE: ${{ steps.scan.outputs.score }}
+          SUPPLY_CHAIN: ${{ steps.scan.outputs.supply-chain-status }}
+        run: |
+          [[ "$FINDINGS" =~ ^[0-9]+$ && "$SCORE" =~ ^[0-9]+$ ]]
+          [[ "$SUPPLY_CHAIN" == clean || "$SUPPLY_CHAIN" == risky ]]
+          printf 'AgentShield findings: %s; supply chain: %s\n' "$FINDINGS" "$SUPPLY_CHAIN"
