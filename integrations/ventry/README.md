@@ -1,6 +1,6 @@
 # Ventry Engineering — ECC private memory bridge
 
-This integration reuses the upstream ECC memory MCP service and all four native tools without modifying the upstream engine. It is a single-owner, single-vault, loopback-only HTTP transport for a future trusted gateway, not a publicly exposed MCP service or an OAuth implementation.
+This integration reuses the upstream ECC memory MCP service and all four native tools without modifying the upstream engine. It is a single-owner, single-vault, loopback-only HTTP transport for the [Ventry Engineering gateway](gateway/README.md), not a publicly exposed MCP service or an OAuth implementation.
 
 ## Local acceptance
 
@@ -15,5 +15,5 @@ The native tools are memory_save, memory_search, memory_read, and memory_doctor.
 - Existing ECC Workflow Companion provides the original skill/agent/command catalog. Do not duplicate it.
 - Native Claude tool hooks and session compaction cannot be intercepted in ordinary ChatGPT. Enforce applicable repository checks through required CI/branch protection and explicit tool calls; no claim of native hook parity.
 - AgentShield must run on an isolated, approved checkout in CI, not a user-supplied arbitrary command endpoint. This patch does not install or invoke it.
-- The public gateway, OAuth, ChatGPT Sites connectivity and a real remote acceptance test remain separate gates.
+- The gateway supports OAuth resource verification. Production ingress, identity provider configuration and ChatGPT connection require deployment acceptance.
 - Sentry Toolkit already provides an official HTTP/OAuth transport at <https://mcp.sentry.dev/mcp>; use a narrowly scoped authorized Sentry connection if supported. Do not fork its authentication logic or store Sentry credentials in this service.

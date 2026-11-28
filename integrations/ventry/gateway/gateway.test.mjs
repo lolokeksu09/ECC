@@ -1,0 +1,178 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer, request } from 'node:http';
+import { randomBytes } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { generateKeyPair, SignJWT } from 'jose';
+import { createGateway, loadAuthorization } from './server.mjs';
+import { loadBackends } from './backends.mjs';
+
+const resource = 'https://engineering.example.invalid/mcp';
+const issuer = 'https://id.example.invalid';
+const metadata = '/.well-known/oauth-protected-resource/mcp';
+const owner = 'synthetic-owner';
+const env = {
+  VENTRY_MCP_RESOURCE: resource,
+  VENTRY_OAUTH_ISSUER: issuer,
+  VENTRY_OAUTH_SUBJECT: owner,
+  VENTRY_OAUTH_JWKS: issuer + '/jwks',
+};
+const backendToken = randomBytes(32).toString('hex');
+const memoryBridge = fileURLToPath(new URL('../memory-http.mjs', import.meta.url));
+
+async function listen(server, t, preferred = 0) {
+  server.listen(preferred, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => {
+    server.close(resolve);
+    server.closeAllConnections();
+  }));
+  return server.address().port;
+}
+
+async function freePort() {
+  const probe = createServer();
+  probe.listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const port = probe.address().port;
+  await new Promise(resolve => probe.close(resolve));
+  return port;
+}
+
+async function connect(url, token, mode, t) {
+  const client = new Client({ name: 'ventry-integration-test', version: '1.0.0' }, {
+    versionNegotiation: { mode },
+  });
+  t.after(() => client.close());
+  await client.connect(new StreamableHTTPClientTransport(new URL(url), {
+    requestInit: { headers: { Authorization: 'Bearer ' + token } },
+  }));
+  return client;
+}
+
+test('OAuth isolation, both MCP eras and real ECC memory round trip', async t => {
+  const vault = await mkdtemp(join(tmpdir(), 'ventry-gateway-test-'));
+  const eccPort = await freePort();
+  const startEcc = () => spawn(process.execPath, [memoryBridge], {
+    env: { ...process.env, ECC_BRIDGE_TOKEN: backendToken, ECC_BRIDGE_PORT: String(eccPort),
+      ECC_MEMORY_PROJECT_ROOT: vault, ECC_MEMORY_ALLOW_USER_SCOPE: '1' },
+  });
+  let ecc = startEcc();
+  let backends;
+  async function stopEcc() {
+    if (ecc.exitCode !== null || ecc.signalCode !== null) return;
+    ecc.kill();
+    await once(ecc, 'exit');
+  }
+  async function ensureEccReady() {
+    for (let index = 0; index < 100 && ecc.exitCode === null; index++) {
+      try {
+        const response = await fetch('http://127.0.0.1:' + eccPort + '/mcp', { signal: AbortSignal.timeout(250) });
+        await response.body?.cancel();
+        if (response.status === 401) return;
+      } catch {
+        // The child may still be loading the native memory service.
+      }
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.fail('native ECC bridge did not start');
+  }
+  t.after(async () => {
+    await Promise.allSettled([...(backends?.values() ?? [])].map(backend => backend.close()));
+    await stopEcc();
+    await rm(vault, { recursive: true, force: true });
+  });
+  await ensureEccReady();
+
+  const { publicKey, privateKey } = await generateKeyPair('RS256');
+  const authorization = loadAuthorization(env);
+  const mint = (fields = {}) => new SignJWT({
+    sub: owner, aud: resource, iss: issuer, scope: 'ventry:tools', ...fields,
+  }).setProtectedHeader({ alg: 'RS256' }).setIssuedAt().setExpirationTime(fields.exp ?? '5m').sign(privateKey);
+
+  backends = loadBackends({
+    VENTRY_ECC_URL: 'http://127.0.0.1:' + eccPort + '/mcp',
+    VENTRY_ECC_TOKEN: backendToken,
+  });
+  const gatewayPort = await freePort();
+  const gateway = createGateway({ authorization, backends, bindPort: gatewayPort, keySource: publicKey });
+  const address = 'http://127.0.0.1:' + await listen(gateway, t, gatewayPort);
+  const headers = { Accept: 'application/json, text/event-stream',
+    'Content-Type': 'application/json' };
+  const probe = (token, overrides = {}, method = 'POST') => fetch(address + '/mcp', {
+    method, headers: { ...headers, ...(token ? { Authorization: 'Bearer ' + token } : {}), ...overrides },
+    body: method === 'POST' ? JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) : undefined,
+  });
+  const token = await mint();
+  const metadataResponse = await fetch(address + metadata);
+  assert.deepEqual(await metadataResponse.json(), {
+    resource, authorization_servers: [issuer], scopes_supported: ['ventry:tools'],
+  });
+  const anonymous = await probe();
+  assert.equal(anonymous.status, 401);
+  assert.match(anonymous.headers.get('www-authenticate'), /oauth-protected-resource\/mcp/);
+  assert.equal((await probe(backendToken)).status, 401);
+  assert.equal((await probe(await mint({ sub: 'someone-else' }))).status, 401);
+  assert.equal((await probe(await mint({ aud: 'https://other.example.invalid/mcp' }))).status, 401);
+  assert.equal((await probe(await mint({ iss: 'https://other.example.invalid' }))).status, 401);
+  assert.equal((await probe(await mint({ exp: 1 }))).status, 401);
+  assert.equal((await probe(await mint({ scope: 'unrelated' }))).status, 403);
+  const signatureOffset = token.lastIndexOf('.') + 1;
+  const tampered = token.slice(0, signatureOffset) + (token[signatureOffset] === 'a' ? 'b' : 'a') +
+    token.slice(signatureOffset + 1);
+  assert.equal((await probe(tampered)).status, 401);
+  assert.equal((await probe(token, { Origin: 'https://other.example.invalid' })).status, 403);
+  const badHost = await new Promise((resolve, reject) => {
+    const req = request(address + metadata, { headers: { Host: 'unexpected.example.invalid' } }, response => {
+      response.resume();
+      resolve(response.statusCode);
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  assert.equal(badHost, 403);
+  assert.equal((await probe(token, {}, 'GET')).status, 405);
+  const oversized = await fetch(address + '/mcp', {
+    method: 'POST', headers: { ...headers, Authorization: 'Bearer ' + token }, body: 'x'.repeat(65 * 1024),
+  });
+  assert.equal(oversized.status, 413);
+
+  const legacy = await connect(address + '/mcp', token, 'legacy', t);
+  const expected = ['ecc_memory_doctor', 'ecc_memory_read', 'ecc_memory_save', 'ecc_memory_search'];
+  assert.deepEqual((await legacy.listTools()).tools.map(tool => tool.name).sort(), expected);
+  const saved = await legacy.callTool({
+    name: 'ecc_memory_save', arguments: { scope: 'project', title: 'Gateway fixture', body: 'Synthetic iris note.' },
+  });
+  assert.notEqual(saved.isError, true);
+  const modern = await connect(address + '/mcp', token, 'auto', t);
+  assert.equal(modern.getProtocolEra(), 'modern');
+  assert.deepEqual((await modern.listTools()).tools.map(tool => tool.name).sort(), expected);
+  const found = await modern.callTool({ name: 'ecc_memory_search', arguments: { query: 'iris' } });
+  assert.match(JSON.stringify(found), /Gateway fixture/);
+  const privateScope = await modern.callTool({
+    name: 'ecc_memory_search', arguments: { query: 'iris', scopes: ['user'] },
+  });
+  assert.equal(privateScope.isError, true);
+  await assert.rejects(modern.callTool({ name: 'ecc_execute', arguments: {} }), /Tool is not available|Invalid params/);
+  await stopEcc();
+  ecc = startEcc();
+  await ensureEccReady();
+  const search = () => modern.callTool({ name: 'ecc_memory_search', arguments: { query: 'iris' } });
+  assert.equal((await search()).isError, true, 'a lost session fails the current call');
+  assert.match(JSON.stringify(await search()), /Gateway fixture/, 'the next call connects to the restarted backend');
+});
+
+test('backend configuration requires distinct credentials and loopback destinations', () => {
+  const valid = { VENTRY_ECC_URL: 'http://127.0.0.1:18084/mcp', VENTRY_ECC_TOKEN: backendToken };
+  assert.throws(() => loadBackends({ ...valid, VENTRY_ECC_URL: 'https://external.example.invalid/mcp' }), /loopback/);
+  assert.throws(() => loadBackends({
+    ...valid, VENTRY_MAESTRO_URL: 'http://127.0.0.1:18083/mcp', VENTRY_MAESTRO_TOKEN: backendToken,
+  }), /distinct/);
+  assert.throws(() => loadBackends({ ...valid, VENTRY_SENTRY_TOKEN: backendToken }), /fixed organization and project/);
+});
