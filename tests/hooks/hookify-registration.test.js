@@ -306,7 +306,16 @@ if (test('PostToolUse dispatcher preserves Hookify block decisions over sibling 
 if (test('standalone Hookify honors the shared input ceiling and preserves root event context', () => {
   const root = createProject();
   try {
-    writeRule(root, 'standalone-limit', 'name: limit\nevent: all\naction: block\npattern: DROP', 'Do not run DROP.');
+    // Exercise the stdin ceiling independently of the regex VM's wall-clock budget.
+    writeRule(root, 'standalone-limit', [
+      'name: limit',
+      'event: all',
+      'action: block',
+      'conditions:',
+      '  - field: content',
+      '    operator: contains',
+      '    pattern: DROP',
+    ].join('\n'), 'Do not run DROP.');
     for (const event of ['PreToolUse', 'PostToolUse', 'Stop']) {
       const input = JSON.stringify({
         tool_input: { content: 'x'.repeat(600), hook_event_name: 'PreToolUse' },
