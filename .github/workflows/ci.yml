@@ -561,7 +561,14 @@ jobs:
       - name: Run coverage
         env:
           NODE_OPTIONS: --max-old-space-size=4096
-        run: npm run coverage
+          ECC_TEST_JOBS: '2'
+          ECC_TEST_REPORT: coverage/ecc-js-execution.json
+        shell: bash
+        run: |
+          # Retain the full test plan and the same serial tail as Linux test jobs.
+          ECC_TEST_SERIAL=$(grep -rlE --include='*.test.js' 'build-opencode|\.backup-|dist\.backup|time budget' tests | sed 's#^tests/##' | sort | paste -sd, -)
+          export ECC_TEST_SERIAL
+          npm run coverage
 
       - name: Run Python coverage
         run: npm run coverage:python
