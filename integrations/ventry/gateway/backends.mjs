@@ -1,4 +1,5 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { createPublicBackend } from './public-read.mjs';
 
 const definitions = {
   ecc: ['memory_save', 'memory_search', 'memory_read', 'memory_doctor'],
@@ -61,6 +62,7 @@ export function loadBackends(env) {
     }
     backends.set(id, createBackend(id, url, scheme + ' ' + token, selectedTools));
   }
+  if (env.VENTRY_PUBLIC_READ_ENABLED === '1') backends.set('public', createPublicBackend());
   if (!backends.size) throw new Error('Configure at least one backend');
   return backends;
 }

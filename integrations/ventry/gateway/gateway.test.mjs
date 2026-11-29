@@ -13,6 +13,7 @@ import { generateKeyPair, SignJWT } from 'jose';
 import { createGateway, loadAuthorization } from './server.mjs';
 import { loadBackends } from './backends.mjs';
 import { createSitesRelay } from './sites-relay.mjs';
+import { createPublicBackend } from './public-read.mjs';
 
 const resource = 'https://engineering.example.invalid/mcp';
 const issuer = 'https://id.example.invalid';
@@ -275,4 +276,35 @@ test('Sites relay denies HTTP redirects before a signed request can reach a seco
   assert.equal(response.status, 502);
   assert.deepEqual(requests, [env.VENTRY_SITE_TOKEN_ENDPOINT, resource]);
   assert.equal(response.headers.has('location'), false);
+});
+
+test('public read is opt-in and remains behind owner OAuth in both MCP eras', async t => {
+  const valid = { VENTRY_ECC_URL: 'http://127.0.0.1:18084/mcp', VENTRY_ECC_TOKEN: backendToken };
+  assert.equal(loadBackends(valid).has('public'), false);
+  assert.equal(loadBackends({ ...valid, VENTRY_PUBLIC_READ_ENABLED: '1' }).has('public'), true);
+  const { publicKey, privateKey } = await generateKeyPair('RS256');
+  const mint = (sub, scope) => new SignJWT({ sub, aud: resource, iss: issuer, scope })
+    .setProtectedHeader({ alg: 'RS256' }).setIssuedAt().setExpirationTime('5m').sign(privateKey);
+  let calls = 0;
+  const publicReader = createPublicBackend(async () => { calls++; return new Response('ok'); });
+  const bindPort = await freePort();
+  const server = createGateway({ authorization: loadAuthorization(env), backends: new Map([['public', publicReader]]), bindPort, keySource: publicKey });
+  const address = 'http://127.0.0.1:' + await listen(server, t, bindPort) + '/mcp';
+  const probe = token => fetch(address, { method: 'POST', headers: {
+    Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json',
+    ...(token ? { Authorization: 'Bearer ' + token } : {}),
+  }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'public_read', arguments: { target: 'site_health' } } }) });
+  assert.equal((await probe()).status, 401);
+  assert.equal((await probe(await mint('other-owner', 'ventry:tools'))).status, 401);
+  assert.equal((await probe(await mint(owner, 'ventry:status'))).status, 403);
+  assert.equal(calls, 0);
+  const token = await mint(owner, 'ventry:tools');
+  for (const mode of ['legacy', 'auto']) {
+    const client = await connect(address, token, mode, t);
+    assert.deepEqual((await client.listTools()).tools.map(x => x.name), ['public_read']);
+    const result = await client.callTool({ name: 'public_read', arguments: { target: 'site_health' } });
+    assert.notEqual(result.isError, true);
+    assert.equal(JSON.parse(result.content[0].text).health, 'ok');
+  }
+  assert.equal(calls, 2);
 });
