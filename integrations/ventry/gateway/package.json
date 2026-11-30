@@ -11,7 +11,8 @@
     "test": "node --test",
     "operator:status": "node operator-cli.mjs",
     "operator:panel": "node operator-panel.mjs",
-    "operator:accept": "node operator-acceptance.mjs"
+    "operator:accept": "node operator-acceptance.mjs",
+    "foundation:accept": "node foundation-acceptance.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/client": "2.4.0",
