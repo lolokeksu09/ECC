@@ -7,6 +7,10 @@ on:
       - 'integrations/ventry/**'
       - 'scripts/memory-mcp.mjs'
       - 'scripts/lib/memory/**'
+      - 'scripts/lib/memory-vault*.js'
+      - 'scripts/lib/missing-dependency.js'
+      - 'scripts/lib/path-safety.js'
+      - 'package.json'
       - 'package-lock.json'
   push:
     branches: [main]
@@ -15,6 +19,10 @@ on:
       - 'integrations/ventry/**'
       - 'scripts/memory-mcp.mjs'
       - 'scripts/lib/memory/**'
+      - 'scripts/lib/memory-vault*.js'
+      - 'scripts/lib/missing-dependency.js'
+      - 'scripts/lib/path-safety.js'
+      - 'package.json'
       - 'package-lock.json'
 permissions:
   contents: read
