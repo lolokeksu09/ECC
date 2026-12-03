@@ -1,5 +1,7 @@
 # ECC — Agent Instructions
 
+[REPO_MAP.md](REPO_MAP.md) — карта исходников, документации и тестов по задачам.
+
 This is a **production-ready AI coding plugin** providing 72 specialized agents, 328 skills, 99 commands, and automated hook workflows for software development.
 
 **Version:** 2.2.3
